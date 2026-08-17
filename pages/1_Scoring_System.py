@@ -757,7 +757,7 @@ with tab1:
                             xaxis_title="Frame",
                             yaxis_title="Score",
                             height=300,
-                            template='plotly_light',
+                            template='plotly_white',
                             hovermode='x unified'
                         )
                         st.plotly_chart(fig, use_container_width=True)
@@ -927,7 +927,7 @@ with tab1:
                         xaxis_title="Frame",
                         yaxis_title="Score",
                         height=300,
-                        template='plotly_light',
+                        template='plotly_white',
                         hovermode='x unified'
                     )
                     st.plotly_chart(fig, use_container_width=True)
@@ -1020,7 +1020,7 @@ with tab2:
         xaxis_title="Time",
         yaxis_title="Score (0-100)",
         hovermode='x unified',
-        template='plotly_light',
+        template='plotly_white',
         height=400
     )
     
