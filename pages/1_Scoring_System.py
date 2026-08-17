@@ -597,7 +597,7 @@ with tab1:
                     with camera_col:
                         # Show marked frame
                         marked_frame_rgb = cv2.cvtColor(metrics['marked_frame'], cv2.COLOR_BGR2RGB)
-                        camera_placeholder.image(marked_frame_rgb, use_column_width=True)
+                        camera_placeholder.image(marked_frame_rgb, use_container_width=True)
                         
                         # Frame info
                         frame_info = f"**Frame Processing:** {detector.frame_count} | FPS: ~30 | Face: {'✓ Detected' if metrics['face_detected'] else '✗ Not Detected'}"
