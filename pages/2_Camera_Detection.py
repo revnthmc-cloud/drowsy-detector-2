@@ -149,7 +149,7 @@ if camera_enabled:
             st.subheader("📊 Real-Time Metrics")
             
             # Demo metrics
-            metric1, metric2 = st.columns(1)
+            metric1, metric2 = st.columns(2)
             with metric1:
                 st.metric("Drowsiness Score", "35", "-5", delta_color="inverse")
                 st.metric("Eye Closure", "120ms", "Normal")
