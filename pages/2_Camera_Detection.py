@@ -143,7 +143,7 @@ if camera_enabled:
             
             # Display frame
             frame_placeholder.image(cv2.cvtColor(dummy_frame, cv2.COLOR_BGR2RGB), 
-                                   channels="RGB", use_column_width=True)
+                                   channels="RGB", use_container_width=True)
         
         with stats_col:
             st.subheader("📊 Real-Time Metrics")
