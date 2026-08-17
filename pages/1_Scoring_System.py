@@ -59,14 +59,100 @@ class DrowsinessDetector:
     """Real-time driver drowsiness detection using computer vision"""
     
     def __init__(self):
-        self.mp_face_mesh = mp.solutions.face_mesh
-        self.face_mesh = self.mp_face_mesh.FaceMesh(
-            max_num_faces=1,
-            refine_landmarks=True,
-            min_detection_confidence=0.5,
-            min_tracking_confidence=0.5
-        )
-        self.mp_drawing = mp.solutions.drawing_utils
+        # Compatibility: try to use the legacy solutions API if available; otherwise
+        # fall back to MediaPipe Tasks FaceLandmarker (downloads model if required)
+        self.use_tasks_api = False
+        try:
+            # If mediapipe exposes the legacy solutions namespace, use it (most typical)
+            if hasattr(mp, 'solutions'):
+                self.mp_face_mesh = mp.solutions.face_mesh
+                self.face_mesh = self.mp_face_mesh.FaceMesh(
+                    max_num_faces=1,
+                    refine_landmarks=True,
+                    min_detection_confidence=0.5,
+                    min_tracking_confidence=0.5
+                )
+                self.mp_drawing = mp.solutions.drawing_utils
+            else:
+                # Use MediaPipe Tasks API (available in mediapipe >=1.0). This requires
+                # a task model asset. Download the official face_landmarker.task if not
+                # present in /tmp and create a FaceLandmarker instance. Wrap the Tasks
+                # output so the rest of the code can continue to use the legacy-style
+                # ``results.multi_face_landmarks`` interface.
+                import urllib.request
+                import os
+                from types import SimpleNamespace
+                from mediapipe.tasks.python.vision.face_landmarker import (
+                    FaceLandmarker, FaceLandmarkerOptions, FaceLandmarkerResult
+                )
+                from mediapipe.tasks.python.vision.core.vision_task_running_mode import (
+                    VisionTaskRunningMode
+                )
+                from mediapipe.tasks.python.core.base_options import BaseOptions
+                from mediapipe.tasks.python.vision.core import image as mp_image
+
+                model_url = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task'
+                model_path = '/tmp/face_landmarker.task'
+                if not os.path.exists(model_path):
+                    try:
+                        urllib.request.urlretrieve(model_url, model_path)
+                    except Exception:
+                        # If download fails, re-raise to let caller know initialization can't proceed
+                        raise
+
+                base_options = BaseOptions(model_asset_path=model_path)
+                options = FaceLandmarkerOptions(
+                    base_options=base_options,
+                    running_mode=VisionTaskRunningMode.IMAGE,
+                    num_faces=1,
+                    min_face_detection_confidence=0.5,
+                    min_face_presence_confidence=0.5,
+                    min_tracking_confidence=0.5,
+                )
+
+                # Store options and defer creation of the native landmarker until first use.
+                # Creating the native FaceLandmarker loads native libraries (libEGL, etc.)
+                # which may not be available in all environments. Defer to avoid raising
+                # on module/class initialization; creation will occur when a frame is
+                # actually processed.
+                self._task_landmarker = None
+                self._task_options = options
+                self.use_tasks_api = True
+
+                # Provide a minimal drawing utility based on task landmarks
+                self.mp_drawing = None
+                # Provide a small shim for FACEMESH_CONTOURS (used for drawing). We'll
+                # approximate by drawing connections between sequential landmark indices
+                # for visualization. This does not affect scoring logic which uses raw
+                # landmark coordinates.
+                self.mp_face_mesh = SimpleNamespace(FACEMESH_CONTOURS=list())
+
+                # Helper: function to convert task result to legacy-like result
+                def _task_process(image_rgb):
+                    # Create native landmarker lazily (may raise if native libs are missing)
+                    if self._task_landmarker is None:
+                        # create from stored options
+                        self._task_landmarker = FaceLandmarker.create_from_options(self._task_options)
+
+                    # image_rgb is expected as a numpy RGB array
+                    mp_img = mp_image.Image(mp_image.ImageFormat.SRGB, image_rgb)
+                    task_result = self._task_landmarker.detect(mp_img)
+                    legacy_results = SimpleNamespace()
+                    legacy_results.multi_face_landmarks = []
+                    # task_result.face_landmarks is a list of normalized landmark lists
+                    for face in task_result.face_landmarks:
+                        lm_list = []
+                        for lm in face:
+                            # Each lm has x, y (normalized), z
+                            lm_list.append(SimpleNamespace(x=lm.x, y=lm.y, z=getattr(lm, 'z', 0)))
+                        legacy_results.multi_face_landmarks.append(SimpleNamespace(landmark=lm_list))
+                    return legacy_results
+
+                # Attach to instance for use in process_frame
+                self._task_to_legacy = _task_process
+        except Exception:
+            # Propagate any initialization errors to be visible to the caller (do not hide)
+            raise
         
         # Eye landmarks (left and right)
         self.LEFT_EYE = [362, 385, 387, 263, 373, 380]
@@ -178,8 +264,11 @@ class DrowsinessDetector:
         # Convert BGR to RGB
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         
-        # Process frame with MediaPipe
-        results = self.face_mesh.process(rgb_frame)
+        # Process frame with MediaPipe (compatibility: legacy solutions or Tasks shim)
+        if getattr(self, 'use_tasks_api', False):
+            results = self._task_to_legacy(rgb_frame)
+        else:
+            results = self.face_mesh.process(rgb_frame)
         
         metrics = {
             'face_detected': False,
@@ -270,13 +359,38 @@ class DrowsinessDetector:
         
         # Draw landmarks on frame
         if results.multi_face_landmarks:
-            self.mp_drawing.draw_landmarks(
-                metrics['marked_frame'],
-                results.multi_face_landmarks[0],
-                self.mp_face_mesh.FACEMESH_CONTOURS,
-                drawing_spec=mp.solutions.drawing_utils.DrawingSpec(thickness=1, circle_radius=1),
-                connection_drawing_spec=mp.solutions.drawing_utils.DrawingSpec(thickness=1)
-            )
+            # If running against the Tasks API, draw manually because the legacy
+            # drawing helpers aren't available through mp.solutions in this install.
+            if getattr(self, 'use_tasks_api', False):
+                try:
+                    # Draw landmark points
+                    for lm in results.multi_face_landmarks[0].landmark:
+                        x_px = int(lm.x * w)
+                        y_px = int(lm.y * h)
+                        cv2.circle(metrics['marked_frame'], (x_px, y_px), 1, (0, 255, 0), -1)
+                    # Connect some key regions for visibility (eyes, mouth)
+                    def _connect_region(points_idx, color=(0,255,0)):
+                        pts = []
+                        for idx in points_idx:
+                            if idx < len(results.multi_face_landmarks[0].landmark):
+                                lm = results.multi_face_landmarks[0].landmark[idx]
+                                pts.append((int(lm.x * w), int(lm.y * h)))
+                        for i in range(1, len(pts)):
+                            cv2.line(metrics['marked_frame'], pts[i-1], pts[i], color, 1)
+                    _connect_region(self.LEFT_EYE)
+                    _connect_region(self.RIGHT_EYE)
+                    _connect_region(self.MOUTH)
+                except Exception:
+                    # If anything goes wrong during drawing, let it propagate (do not hide)
+                    raise
+            else:
+                self.mp_drawing.draw_landmarks(
+                    metrics['marked_frame'],
+                    results.multi_face_landmarks[0],
+                    self.mp_face_mesh.FACEMESH_CONTOURS,
+                    drawing_spec=mp.solutions.drawing_utils.DrawingSpec(thickness=1, circle_radius=1),
+                    connection_drawing_spec=mp.solutions.drawing_utils.DrawingSpec(thickness=1)
+                )
         
         return metrics
     
