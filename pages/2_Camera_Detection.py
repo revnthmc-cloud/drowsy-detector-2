@@ -50,15 +50,37 @@ st.markdown("""
         color: #e6f4ea;
     }
     /* Metrics styling */
-    .metric-label { color: #d1e7dd; font-size:12px; margin-bottom:4px; }
-    .metric-value { color: #fff; font-size:28px; font-weight:700; margin-bottom:4px; letter-spacing:0.5px; }
+    .metric-label { color: #a9f0ff; font-size:12px; margin-bottom:6px; text-transform:uppercase; letter-spacing:0.6px; }
+    .metric-value { color: #fff; font-size:28px; font-weight:800; margin-bottom:6px; letter-spacing:0.5px; text-shadow: 0 4px 12px rgba(0,255,180,0.06); }
     .metric-block { margin-bottom:12px; display:flex; flex-direction:column; }
     .metric-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-    .status-badge { display:inline-block; padding:6px 10px; border-radius:999px; font-size:12px; font-weight:700; }
-    .status-green { background:#14532d; color:#c7f9d6; }
-    .status-amber { background:#78350f; color:#ffdcb3; }
-    .status-red { background:#6b0f0f; color:#ffd6d6; }
-    #metrics { background: rgba(255,255,255,0.03); padding:10px; border-radius:10px; }
+    .status-badge { display:inline-block; padding:6px 12px; border-radius:999px; font-size:12px; font-weight:700; box-shadow: 0 6px 18px rgba(0,0,0,0.4) inset; }
+    .status-green { background:linear-gradient(90deg,#0e8b4a,#2cff9b); color:#072e16; }
+    .status-amber { background:linear-gradient(90deg,#a86a00,#ffc857); color:#2f1600; }
+    .status-red { background:linear-gradient(90deg,#8b0f0f,#ff6b6b); color:#2b0b0b; }
+    #metrics { background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01)); padding:14px; border-radius:12px; border:1px solid rgba(255,255,255,0.04); box-shadow: 0 4px 34px rgba(0,0,0,0.6); }
+
+    /* Card layout */
+    .top-card { display:flex; gap:16px; align-items:center; justify-content:space-between; }
+    .top-left { flex:1; }
+    .big-number { font-size:56px; font-weight:900; color:#7cff6a; text-shadow: 0 12px 30px rgba(124,255,106,0.12); }
+    .top-right { width:220px; display:flex; align-items:center; justify-content:center; }
+
+    .card-grid { display:grid; grid-template-columns: 1fr 1fr; gap:14px; margin-top:12px; }
+    .small-card { background: rgba(255,255,255,0.02); border-radius:10px; padding:12px; border:1px solid rgba(255,255,255,0.03); display:flex; flex-direction:column; align-items:flex-start; gap:6px; }
+    .small-card .icon { font-size:20px; opacity:0.95; }
+    .small-card .value { font-size:24px; font-weight:800; color:#7cff6a; }
+
+    .prediction-card { margin-top:14px; padding:12px; border-radius:10px; border:1px solid rgba(255,255,255,0.04); display:flex; gap:12px; align-items:center; justify-content:space-between; background:linear-gradient(90deg, rgba(255,255,255,0.01), rgba(255,255,255,0.02)); }
+    .pred-left { font-size:20px; color:#a8f0ff; font-weight:700; }
+    .pred-value { font-size:28px; font-weight:900; color:#5fe0ff; }
+    .conf-value { font-size:28px; font-weight:900; color:#ff9bff; }
+    .conf-bar { height:8px; background:linear-gradient(90deg,#ff6bd6,#6ef1ff); border-radius:999px; width:120px; box-shadow:0 6px 18px rgba(0,0,0,0.4); }
+
+    /* Gauge styling fallback */
+    #gauge { filter: drop-shadow(0 8px 30px rgba(0,255,150,0.08)); }
+    #gauge-needle { transform-origin: 100px 90px; transition: transform 300ms cubic-bezier(.2,.9,.3,1); }
+    </style>
     </style>
 """, unsafe_allow_html=True)
 
@@ -153,51 +175,88 @@ if camera_enabled:
                 <div id="tm-log" style="position:absolute; bottom:8px; left:8px; z-index:9999; background: rgba(0,0,0,0.35); color:#fff; padding:6px 8px; border-radius:6px; font-size:12px; max-width:90%;">Status: starting...</div>
               </div>
             </div>
-              <div style="flex:1; min-width:300px;">
+              <div style="flex:1; min-width:320px;">
               <h3 style="margin-top:0; color:#fff;">📊 Real-Time Metrics</h3>
-              <div id="metrics" style="background:transparent; color:#e6f4ea; padding:6px 12px; border-radius:10px;">
+              <div id="metrics" style="color:#e6f4ea;">
 
-                <div class="metric-block">
-                  <div class="metric-label">Drowsiness Score</div>
-                  <div class="metric-value" id="metric-score">--</div>
-                  <div><span id="badge-score" class="status-badge status-green">Normal</span></div>
+                <div class="top-card">
+                  <div class="top-left">
+                    <div class="metric-label">Drowsiness Score</div>
+                    <div class="big-number" id="metric-score">--</div>
+                    <div style="margin-top:8px;"><span id="badge-score" class="status-badge status-green">Normal</span></div>
+                  </div>
+                  <div class="top-right">
+                    <!-- Simple semicircle gauge -->
+                    <svg id="gauge" viewBox="0 0 200 100" width="180" height="100" xmlns="http://www.w3.org/2000/svg">
+                      <path d="M20 90 A80 80 0 0 1 180 90" stroke="rgba(255,255,255,0.06)" stroke-width="10" fill="none" stroke-linecap="round"/>
+                      <path id="gauge-arc" d="M20 90 A80 80 0 0 1 180 90" stroke="url(#ggrad)" stroke-width="10" fill="none" stroke-linecap="round"/>
+                      <defs>
+                        <linearGradient id="ggrad" x1="0" x2="1">
+                          <stop offset="0%" stop-color="#2bff88"/>
+                          <stop offset="60%" stop-color="#ffd24b"/>
+                          <stop offset="100%" stop-color="#ff6b6b"/>
+                        </linearGradient>
+                      </defs>
+                      <circle cx="100" cy="90" r="6" fill="#0b0f12" />
+                      <line id="gauge-needle" x1="100" y1="90" x2="100" y2="30" stroke="#00ff99" stroke-width="6" stroke-linecap="round" transform="rotate(-90 100 90)" />
+                    </svg>
+                  </div>
                 </div>
 
-                <div class="metric-block">
-                  <div class="metric-label">Eye Closure</div>
-                  <div class="metric-value" id="metric-eye-closure">--</div>
-                  <div><span id="badge-eye" class="status-badge status-green">Normal</span></div>
+                <div class="card-grid">
+                  <div class="small-card">
+                    <div class="icon">👁️</div>
+                    <div class="metric-label">Eye Closure</div>
+                    <div class="value" id="metric-eye-closure">--</div>
+                    <div><span id="badge-eye" class="status-badge status-green">Normal</span></div>
+                  </div>
+
+                  <div class="small-card">
+                    <div class="icon">👁‍🗨</div>
+                    <div class="metric-label">Blink Rate</div>
+                    <div class="value" id="metric-blink-rate">--</div>
+                    <div><span id="badge-blink" class="status-badge status-green">Normal</span></div>
+                  </div>
+
+                  <div class="small-card">
+                    <div class="icon">🧭</div>
+                    <div class="metric-label">Head Position</div>
+                    <div class="value" id="metric-head-pos">--</div>
+                    <div><span id="badge-head" class="status-badge status-amber">?</span></div>
+                  </div>
+
+                  <div class="small-card">
+                    <div class="icon">🙂</div>
+                    <div class="metric-label">Face Detected</div>
+                    <div class="value" id="metric-face">--</div>
+                    <div><span id="badge-face" class="status-badge status-amber">--</span></div>
+                  </div>
+
+                  <div class="small-card">
+                    <div class="icon">🔍</div>
+                    <div class="metric-label">Face Visibility</div>
+                    <div class="value" id="metric-visibility">--</div>
+                    <div><span id="badge-visibility" class="status-badge status-green">Good</span></div>
+                  </div>
+
+                  <div class="small-card">
+                    <div class="icon">⏱️</div>
+                    <div class="metric-label">FPS</div>
+                    <div class="value" id="metric-fps">--</div>
+                    <div><span id="badge-fps" class="status-badge status-green">Stable</span></div>
+                  </div>
                 </div>
 
-                <div class="metric-block">
-                  <div class="metric-label">Blink Rate</div>
-                  <div class="metric-value" id="metric-blink-rate">--</div>
-                  <div><span id="badge-blink" class="status-badge status-green">Normal</span></div>
-                </div>
-
-                <div class="metric-block">
-                  <div class="metric-label">Head Position</div>
-                  <div class="metric-value" id="metric-head-pos">--</div>
-                  <div><span id="badge-head" class="status-badge status-green">✓</span></div>
-                </div>
-
-                <div class="metric-block">
-                  <div class="metric-label">Face Detected</div>
-                  <div class="metric-value" id="metric-face">--</div>
-                  <div><span id="badge-face" class="status-badge status-amber">--</span></div>
-                </div>
-
-                <div class="metric-block">
-                  <div class="metric-label">FPS</div>
-                  <div class="metric-value" id="metric-fps">--</div>
-                  <div><span id="badge-fps" class="status-badge status-green">Stable</span></div>
-                </div>
-
-                <div style="margin-top:12px; border-top:1px solid rgba(255,255,255,0.04); padding-top:12px;">
-                  <div class="metric-label">Prediction</div>
-                  <div class="metric-value" id="metric-pred">--</div>
-                  <div class="metric-label">Confidence</div>
-                  <div class="metric-value" id="metric-conf">--</div>
+                <div class="prediction-card">
+                  <div style="display:flex; align-items:center; gap:12px;">
+                    <div class="pred-left">Prediction</div>
+                    <div class="pred-value" id="metric-pred">--</div>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:12px;">
+                    <div class="metric-label">Confidence</div>
+                    <div class="conf-value" id="metric-conf">--</div>
+                    <div class="conf-bar" id="conf-bar" style="width:140px;"></div>
+                  </div>
                 </div>
 
               </div>
@@ -346,7 +405,14 @@ if camera_enabled:
                   const isDrowsy = nameLower.includes('drows') || nameLower.includes('sleep') || nameLower.includes('closed') || nameLower.includes('yawn') || nameLower.includes('microsleep');
                   const score = isDrowsy ? Math.round(conf*100) : Math.round((1 - conf) * 10);
                   // show score as an integer percent for clarity
-                  try{ elScore.innerText = (typeof score === 'number') ? (Math.max(0, Math.min(100, Math.round(score))) + '%') : String(score); }catch(e){ elScore.innerText = String(score); }
+                  try{ 
+                     const pct = (typeof score === 'number') ? Math.max(0, Math.min(100, Math.round(score))) : null;
+                     if(pct !== null){ elScore.innerText = pct + '%';
+                       // update gauge needle (rotate between -90 (0%) and +90 (100%))
+                       const needle = document.getElementById('gauge-needle');
+                       if(needle){ const angle = -90 + (pct/100)*180; needle.style.transform = 'rotate(' + angle + 'deg)'; }
+                     } else { elScore.innerText = String(score); }
+                   }catch(e){ elScore.innerText = String(score); }
                   // update badge-score appearance
                   if(isDrowsy && score >= 50){ badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT'; }
                   else if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
