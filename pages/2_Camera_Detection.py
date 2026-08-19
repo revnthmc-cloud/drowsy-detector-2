@@ -360,6 +360,8 @@ if camera_enabled:
           // metrics state
           let lastFrameTs = performance.now();
           let fpsSmoothed = 0;
+          let scoreSmoothed = null; // EMA smoothed drowsiness score (0-100)
+          let scoreAlpha = 0.18;    // smoothing factor (0-1), lower = smoother
           let blinkTimestamps = [];
           let closedSince = null;
           let lastEyeOpen = true;
@@ -405,14 +407,20 @@ if camera_enabled:
                   const isDrowsy = nameLower.includes('drows') || nameLower.includes('sleep') || nameLower.includes('closed') || nameLower.includes('yawn') || nameLower.includes('microsleep');
                   const score = isDrowsy ? Math.round(conf*100) : Math.round((1 - conf) * 10);
                   // show score as an integer percent for clarity
-                  try{ 
-                     const pct = (typeof score === 'number') ? Math.max(0, Math.min(100, Math.round(score))) : null;
-                     if(pct !== null){ elScore.innerText = pct + '%';
-                       // update gauge needle (rotate between -90 (0%) and +90 (100%))
-                       const needle = document.getElementById('gauge-needle');
-                       if(needle){ const angle = -90 + (pct/100)*180; needle.style.transform = 'rotate(' + angle + 'deg)'; }
-                     } else { elScore.innerText = String(score); }
-                   }catch(e){ elScore.innerText = String(score); }
+                  try{
+                    const pct = (typeof score === 'number') ? Math.max(0, Math.min(100, Math.round(score))) : null;
+                    if(pct !== null){
+                      // apply EMA smoothing to the displayed score
+                      const alpha = (typeof scoreAlpha === 'number') ? scoreAlpha : 0.18;
+                      const sm = (scoreSmoothed !== null && !isNaN(scoreSmoothed)) ? (scoreSmoothed * (1 - alpha) + pct * alpha) : pct;
+                      scoreSmoothed = sm;
+                      const display = Math.round(sm);
+                      elScore.innerText = display + '%';
+                      // update gauge needle (rotate between -90 (0%) and +90 (100%)) using smoothed value
+                      const needle = document.getElementById('gauge-needle');
+                      if(needle){ const angle = -90 + (sm/100) * 180; needle.style.transform = 'rotate(' + angle + 'deg)'; }
+                    } else { elScore.innerText = String(score); }
+                  }catch(e){ elScore.innerText = String(score); }
                   // update badge-score appearance
                   if(isDrowsy && score >= 50){ badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT'; }
                   else if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
