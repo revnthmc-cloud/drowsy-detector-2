@@ -3,6 +3,8 @@ import numpy as np
 from datetime import datetime
 import time
 
+from streamlit_webrtc import WebRtcMode, webrtc_streamer
+
 # cv2 will be imported lazily when camera is enabled to avoid system dependency issues
 
 st.set_page_config(
@@ -14,6 +16,11 @@ st.set_page_config(
 # Custom styling
 st.markdown("""
     <style>
+    /* Page theme */
+    body {
+        background: #0f1720 !important;
+        color: #e6f4ea !important;
+    }
     .detection-status-active {
         background: #d4edda;
         border: 2px solid #28a745;
@@ -36,11 +43,20 @@ st.markdown("""
         color: #721c24;
     }
     .stats-box {
-        background: #f8f9fa;
+        background: transparent;
         padding: 1.5em;
         border-radius: 0.8em;
         margin: 0.5em 0;
+        color: #e6f4ea;
     }
+    /* Metrics styling */
+    .metric-label { color: #d1e7dd; font-size:14px; margin-bottom:6px; }
+    .metric-value { color: #fff; font-size:36px; font-weight:700; margin-bottom:6px; }
+    .metric-block { margin-bottom:18px; }
+    .status-badge { display:inline-block; padding:6px 10px; border-radius:999px; font-size:12px; font-weight:700; }
+    .status-green { background:#14532d; color:#c7f9d6; }
+    .status-amber { background:#78350f; color:#ffdcb3; }
+    .status-red { background:#6b0f0f; color:#ffd6d6; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -101,114 +117,399 @@ with st.sidebar:
 
 # Main detection area
 if camera_enabled:
-    try:
-        import cv2
-    except ImportError:
-        st.error("⚠️ OpenCV (cv2) is not available in this environment")
-        st.info("The drowsiness detection system requires OpenCV. Please check your environment setup.")
-    else:
-        st.subheader("Live Camera Feed")
-        
-        # Create two columns for camera feed and real-time stats
-        camera_col, stats_col = st.columns([2, 1])
-        
-        with camera_col:
-            # Camera feed placeholder
-            st.info("""
-            **Camera Access Needed**
-            
-            To use real-time detection:
-            1. Make sure you grant camera permissions
-            2. Position your face clearly in the frame
-            3. Keep adequate lighting
-            4. Look at the road ahead (natural driving position)
-            
-            🟢 **Ready to detect drowsiness in real-time**
-            """)
-            
-            # Placeholder for video feed
-            frame_placeholder = st.empty()
-            
-            # Generate a dummy frame for demo purposes
-            dummy_frame = np.zeros((480, 640, 3), dtype=np.uint8)
-            dummy_frame[:] = (50, 50, 50)  # Dark gray background
-            
-            # Add text to dummy frame
-            cv2.putText(dummy_frame, "DEMO MODE", (150, 240), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 2, (0, 255, 255), 3)
-            cv2.putText(dummy_frame, "Camera feed would appear here", (80, 300),
-                       cv2.FONT_HERSHEY_SIMPLEX, 1, (100, 100, 100), 2)
-            cv2.putText(dummy_frame, "Frame: 0 FPS", (10, 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-            
-            # Display frame
-            frame_placeholder.image(cv2.cvtColor(dummy_frame, cv2.COLOR_BGR2RGB), 
-                                   channels="RGB", use_container_width=True)
-        
-        with stats_col:
-            st.subheader("📊 Real-Time Metrics")
-            
-            # Demo metrics
-            metric1, metric2 = st.columns(2)
-            with metric1:
-                st.metric("Drowsiness Score", "35", "-5", delta_color="inverse")
-                st.metric("Eye Closure", "120ms", "Normal")
-                st.metric("Blink Rate", "18/min", "Normal")
-                st.metric("Head Position", "Straight", "✓")
-                st.metric("Face Detected", "Yes", "✓")
-                st.metric("FPS", "28", "Stable")
-        
-        st.divider()
-        
-        # Detailed analysis section
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.subheader("👁️ Eye Analysis")
-            st.markdown("""
-            <div class="stats-box">
-            <strong>Left Eye:</strong> Open, 95% confidence<br>
-            <strong>Right Eye:</strong> Open, 92% confidence<br>
-            <strong>Eye Aspect Ratio:</strong> 0.35 (Normal)<br>
-            <strong>Last Blink:</strong> 0.8 seconds ago
+    st.subheader("Live Camera Feed")
+
+    # Create two columns for camera feed and real-time stats
+    camera_col, stats_col = st.columns([2, 1])
+
+    with camera_col:
+        st.info("""
+        **Camera Access Needed**
+
+        To use real-time detection:
+        1. Make sure you grant camera permissions
+        2. Position your face clearly in the frame
+        3. Keep adequate lighting
+        4. Look at the road ahead (natural driving position)
+
+        🟢 **Ready to detect drowsiness in real-time**
+        """)
+
+        # Combined client-side camera + realtime metrics in a single component so they share the same live stream.
+        # This keeps a single getUserMedia call (no extra webcam) and computes metrics from live data in the browser.
+        from streamlit.components.v1 import html as components_html
+
+        tm_model_base = "https://storage.googleapis.com/tm-model/enFiHB4dz/"
+        # Full rewrite: robust loader and separated init states for TFJS, TM model, and face detector.
+        model_html = """
+        <div id="drivealert-container" style="font-family: Arial, sans-serif;">
+          <div style="display:flex; gap:16px; align-items:flex-start;">
+            <div style="flex:2; min-width:320px;">
+              <div id="tm-container" style="position:relative;">
+                <video id="tm-video" autoplay playsinline muted playsinline style="width:100%; height:auto; border-radius:8px; background:#000"></video>
+                <div id="tm-overlay" style="position:absolute; top:8px; left:8px; z-index:9999; background: rgba(0,0,0,0.6); color:#fff; padding:8px 12px; border-radius:6px; font-size:14px; max-width:90%;">Initializing camera...</div>
+                <div id="tm-log" style="position:absolute; bottom:8px; left:8px; z-index:9999; background: rgba(0,0,0,0.35); color:#fff; padding:6px 8px; border-radius:6px; font-size:12px; max-width:90%;">Status: starting...</div>
+              </div>
             </div>
-            """, unsafe_allow_html=True)
-            
-            # Eye blink history chart
-            st.caption("Blink History (Last 30 seconds)")
-            blink_data = np.random.randint(0, 2, 30)
-            st.bar_chart(blink_data, height=200)
-        
-        with col2:
-            st.subheader("🔄 Head Position")
-            st.markdown("""
-            <div class="stats-box">
-            <strong>Yaw (Left-Right):</strong> -2.3° (Slight left)<br>
-            <strong>Pitch (Up-Down):</strong> -1.1° (Slight down)<br>
-            <strong>Roll (Tilt):</strong> 0.5° (Neutral)<br>
-            <strong>Head Nods Detected:</strong> 0 (Last 30s)
+              <div style="flex:1; min-width:300px;">
+              <h3 style="margin-top:0; color:#fff;">📊 Real-Time Metrics</h3>
+              <div id="metrics" style="background:transparent; color:#e6f4ea; padding:6px 12px; border-radius:10px;">
+
+                <div class="metric-block">
+                  <div class="metric-label">Drowsiness Score</div>
+                  <div class="metric-value" id="metric-score">--</div>
+                  <div><span id="badge-score" class="status-badge status-green">Normal</span></div>
+                </div>
+
+                <div class="metric-block">
+                  <div class="metric-label">Eye Closure</div>
+                  <div class="metric-value" id="metric-eye-closure">--</div>
+                  <div><span id="badge-eye" class="status-badge status-green">Normal</span></div>
+                </div>
+
+                <div class="metric-block">
+                  <div class="metric-label">Blink Rate</div>
+                  <div class="metric-value" id="metric-blink-rate">--</div>
+                  <div><span id="badge-blink" class="status-badge status-green">Normal</span></div>
+                </div>
+
+                <div class="metric-block">
+                  <div class="metric-label">Head Position</div>
+                  <div class="metric-value" id="metric-head-pos">--</div>
+                  <div><span id="badge-head" class="status-badge status-green">✓</span></div>
+                </div>
+
+                <div class="metric-block">
+                  <div class="metric-label">Face Detected</div>
+                  <div class="metric-value" id="metric-face">--</div>
+                  <div><span id="badge-face" class="status-badge status-amber">--</span></div>
+                </div>
+
+                <div class="metric-block">
+                  <div class="metric-label">FPS</div>
+                  <div class="metric-value" id="metric-fps">--</div>
+                  <div><span id="badge-fps" class="status-badge status-green">Stable</span></div>
+                </div>
+
+                <div style="margin-top:12px; border-top:1px solid rgba(255,255,255,0.04); padding-top:12px;">
+                  <div class="metric-label">Prediction</div>
+                  <div class="metric-value" id="metric-pred">--</div>
+                  <div class="metric-label">Confidence</div>
+                  <div class="metric-value" id="metric-conf">--</div>
+                </div>
+
+              </div>
             </div>
-            """, unsafe_allow_html=True)
-            
-            # Head movement visualization
-            st.caption("Head Position Stability")
-            movement_data = np.random.randn(30).cumsum()
-            st.line_chart(movement_data, height=200)
+          </div>
+        </div>
+
+        <script>
+        (async function(){
+          const video = document.getElementById('tm-video');
+          const overlay = document.getElementById('tm-overlay');
+          const logEl = document.getElementById('tm-log');
+          const elPred = document.getElementById('metric-pred');
+          const elConf = document.getElementById('metric-conf');
+          const elScore = document.getElementById('metric-score');
+          const elEye = document.getElementById('metric-eye-closure');
+          const elBlink = document.getElementById('metric-blink-rate');
+          const elHead = document.getElementById('metric-head-pos');
+          const elFace = document.getElementById('metric-face');
+          const elFPS = document.getElementById('metric-fps');
+          const badgeFace = document.getElementById('badge-face');
+          const badgeScore = document.getElementById('badge-score');
+          const badgeEye = document.getElementById('badge-eye');
+          const badgeBlink = document.getElementById('badge-blink');
+          const badgeHead = document.getElementById('badge-head');
+          const badgeFPS = document.getElementById('badge-fps');
+
+          function setOverlay(msg){ if(overlay) overlay.innerText = msg; console.log('[TM]', msg); }
+          function log(msg){ if(logEl) logEl.innerText = 'Status: ' + msg; console.log('[LOG]', msg); }
+
+          // unified script loader with timeout and verbose errors
+          async function loadScriptWithTimeout(src, timeout=15000){
+            return new Promise((resolve, reject)=>{
+              const s = document.createElement('script'); s.src = src; s.async = true; s.crossOrigin = 'anonymous';
+              let done = false;
+              const t = setTimeout(()=>{ if(!done){ done=true; s.onload=null; s.onerror=null; reject(new Error('Timeout loading script: ' + src)); } }, timeout);
+              s.onload = ()=>{ if(done) return; done=true; clearTimeout(t); resolve(src); };
+              s.onerror = (e)=>{ if(done) return; done=true; clearTimeout(t); reject(new Error('Error loading script: ' + src + ' - ' + (e && e.message))); };
+              document.head.appendChild(s);
+            });
+          }
+
+          // 1) start camera
+          try{
+            setOverlay('Requesting camera permission...');
+            const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+            video.srcObject = stream;
+            await new Promise((res)=>{ video.onloadedmetadata = ()=>{ video.play().then(res).catch(res); }; setTimeout(res, 1200); });
+            setOverlay('Camera started'); log('Camera OK');
+          }catch(err){ setOverlay('Camera error: ' + String(err)); log('Camera error: ' + String(err)); return; }
+
+          // 2) load TFJS first (only one version)
+          try{
+            setOverlay('Loading TensorFlow.js...'); log('Loading TFJS v3.22');
+            await loadScriptWithTimeout('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js', 20000);
+            if(typeof window.tf === 'undefined') throw new Error('window.tf undefined after loading');
+            log('TFJS loaded v' + (window.tf && window.tf.version_core ? window.tf.version_core : '(unknown)'));
+            // enable WebGL backend if available
+            try{ await tf.setBackend('webgl'); await tf.ready(); log('TF backend: ' + tf.getBackend()); }catch(e){ log('TF backend set failed: ' + e); }
+          }catch(err){ setOverlay('TFJS load error: ' + String(err)); log('TFJS load error: ' + String(err)); return; }
+
+          // 3) load Teachable Machine helper
+          let tmAvailable = false;
+          try{
+            setOverlay('Loading Teachable Machine helper...'); log('Loading TM helper');
+            await loadScriptWithTimeout('https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js', 20000);
+            if(typeof window.tmImage === 'undefined' && typeof window.tm === 'undefined') throw new Error('tmImage not found on window');
+            tmAvailable = true; log('TM helper loaded');
+          }catch(err){ setOverlay('TM helper load error: ' + String(err)); log('TM helper load error: ' + String(err)); /* continue to try face detector */ }
+
+          // 4) load facemesh detector (optional but preferred)
+          let faceModel = null;
+          try{
+            setOverlay('Loading facemesh model...'); log('Loading facemesh');
+            await loadScriptWithTimeout('https://cdn.jsdelivr.net/npm/@tensorflow-models/facemesh@0.0.4/dist/facemesh.min.js', 20000);
+            if(typeof window.facemesh === 'undefined') throw new Error('facemesh not present');
+            log('facemesh lib loaded');
+            setOverlay('Initializing facemesh model...');
+            // load facemesh model
+            faceModel = await facemesh.load();
+            log('Facemesh model initialized');
+          }catch(err){ setOverlay('Facemesh model load warning: ' + String(err)); log('Facemesh model load warning: ' + String(err)); faceModel = null; }
+
+          // 5) load TM model (only if helper loaded)
+          let tmModel = null;
+          if(tmAvailable){
+            try{
+              setOverlay('Fetching TM model.json to validate...'); log('Fetching model.json');
+              // fetch first to surface HTTP errors
+              const resp = await fetch('{tm_model_base}model.json');
+              if(!resp.ok) throw new Error('HTTP ' + resp.status + ' ' + resp.statusText + ' fetching model.json');
+              const modelJson = await resp.clone().json();
+              log('model.json fetched; model topology: ' + (modelJson.modelTopology ? 'present' : 'absent'));
+
+              setOverlay('Loading TM model into browser...');
+              tmModel = await tmImage.load('{tm_model_base}model.json', '{tm_model_base}metadata.json');
+              setOverlay('TM model loaded'); log('TM model loaded');
+            }catch(err){ setOverlay('TM model load error: ' + String(err)); log('TM model load error: ' + String(err)); tmModel = null; }
+          }
+
+          // metrics state
+          let lastFrameTs = performance.now();
+          let fpsSmoothed = 0;
+          let blinkTimestamps = [];
+          let closedSince = null;
+          let lastEyeOpen = true;
+
+          // helper: EAR calculation and landmark helpers
+          function dist(a,b){ const dx=a[0]-b[0], dy=a[1]-b[1]; return Math.hypot(dx,dy); }
+          function computeEAR(upper, lower){ try{ const A = dist(upper[1], lower[5]); const B = dist(upper[2], lower[4]); const C = dist(upper[0], lower[0]); return (A + B) / (2.0 * C + 1e-8); }catch(e){ return null; } }
+
+          // helpers to get points from facemesh predictions
+          function ptsFromScaledMesh(mesh, indices){
+            try{
+              const out = [];
+              for(const idx of indices){ const p = mesh[idx]; out.push([p[0], p[1]]); }
+              return out;
+            }catch(e){ return null; }
+          }
+
+          // common MediaPipe facemesh indices for eye landmarks (fallback if annotations absent)
+          const LEFT_EYE_IDX = [33, 160, 158, 133, 153, 144];
+          const RIGHT_EYE_IDX = [362, 385, 387, 263, 373, 380];
+
+          // set safe defaults
+          elPred.innerText = '--'; elConf.innerText = '--'; elScore.innerText = '--'; elFPS.innerText = '--'; elFace.innerText = '--'; elHead.innerText = '--'; elEye.innerText = '--'; elBlink.innerText = '--';
+
+
+          // separate loops: TM predictions (throttled), face detection (throttled), and FPS via RAF
+          let running = true;
+
+          async function tmLoop(){
+            if(!running) return;
+            if(tmModel){
+              try{
+                const preds = await tmModel.predict(video, false);
+                if(preds && preds.length){
+                  preds.sort((a,b)=>b.probability - a.probability);
+                  const top = preds[0];
+                  const cls = top.className || top.class || 'Unknown';
+                  const conf = (top.probability || 0);
+                  elPred.innerText = cls;
+                  elConf.innerText = (conf*100).toFixed(1) + '%';
+                  // drowsiness score mapping (use confidence for drowsy classes)
+                  const nameLower = (''+cls).toLowerCase();
+                  const isDrowsy = nameLower.includes('drows') || nameLower.includes('sleep') || nameLower.includes('closed') || nameLower.includes('yawn') || nameLower.includes('microsleep');
+                  const score = isDrowsy ? Math.round(conf*100) : Math.round((1 - conf) * 10);
+                  elScore.innerText = ''+score;
+                  // update badge-score appearance
+                  if(isDrowsy && score >= 50){ badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT'; }
+                  else if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
+                  else { badgeScore.className = 'status-badge status-green'; badgeScore.innerText = 'Normal'; }
+                }
+              }catch(err){ console.warn('TM predict error', err); setOverlay('TM predict error: ' + String(err)); }
+            }
+            setTimeout(tmLoop, 250); // run ~4x/sec
+          }
+
+          async function faceLoop(){
+            if(!running) return;
+            try{
+              if(faceModel){
+                let faces = [];
+                try{ faces = await faceModel.estimateFaces(video); }catch(e){ console.warn('facemesh estimateFaces error', e); faces = []; }
+                const faceDetected = faces && faces.length>0;
+                elFace.innerText = faceDetected ? 'Yes' : 'No';
+                // update badge-face
+                const badgeFaceEl = document.getElementById('badge-face');
+                if(faceDetected){ badgeFaceEl.className = 'status-badge status-green'; badgeFaceEl.innerText = 'Yes'; }
+                else { badgeFaceEl.className = 'status-badge status-amber'; badgeFaceEl.innerText = 'No'; }
+
+                if(faceDetected){
+                  const f = faces[0];
+                  // compute nose position
+                  let nose = null;
+                  if(f.annotations && f.annotations.noseTip && f.annotations.noseTip.length) nose = f.annotations.noseTip[0];
+                  else if(f.scaledMesh && f.scaledMesh.length) nose = f.scaledMesh[1];
+                  if(nose){
+                    const nx = nose[0], ny = nose[1];
+                    const vw = video.videoWidth || video.clientWidth || 640;
+                    const vh = video.videoHeight || video.clientHeight || 480;
+                    const cx = vw/2, cy = vh/2;
+                    const dx = (nx - cx)/Math.max(1, vw);
+                    const dy = (ny - cy)/Math.max(1, vh);
+                    let horiz = Math.abs(dx) > 0.07 ? (dx < 0 ? 'Right' : 'Left') : 'Straight';
+                    let vert = Math.abs(dy) > 0.06 ? (dy < 0 ? 'Up' : 'Down') : 'Level';
+                    if(horiz === 'Straight' && vert === 'Level') elHead.innerText = 'Straight';
+                    else if(horiz !== 'Straight') elHead.innerText = horiz;
+                    else elHead.innerText = vert;
+                  }
+
+                  // EAR-based eye closure
+                  try{
+                    // prefer annotations
+                    let leftEye = null, leftLower = null, rightEye = null, rightLower = null;
+                    if(f.annotations){
+                      leftEye = f.annotations.leftEyeUpper0 || f.annotations.leftEyeUpper || null;
+                      leftLower = f.annotations.leftEyeLower0 || f.annotations.leftEyeLower || null;
+                      rightEye = f.annotations.rightEyeUpper0 || f.annotations.rightEyeUpper || null;
+                      rightLower = f.annotations.rightEyeLower0 || f.annotations.rightEyeLower || null;
+                    }
+                    // fallback to scaledMesh indices
+                    if(!leftEye || !leftLower){
+                      if(f.scaledMesh && f.scaledMesh.length){
+                        leftEye = ptsFromScaledMesh(f.scaledMesh, LEFT_EYE_IDX);
+                        rightEye = ptsFromScaledMesh(f.scaledMesh, RIGHT_EYE_IDX);
+                        // approximate lower from those sets (use same array positions as expected)
+                        leftLower = leftEye; rightLower = rightEye;
+                      }
+                    }
+                    let ear = null;
+                    if(leftEye && leftLower && rightEye && rightLower){
+                      const leftEAR = computeEAR(leftEye, leftLower);
+                      const rightEAR = computeEAR(rightEye, rightLower);
+                      if(leftEAR !== null && rightEAR !== null) ear = (leftEAR + rightEAR)/2.0;
+                    }
+                    if(ear !== null){
+                      const closed = ear < 0.18;
+                      const now = performance.now();
+                      if(closed){ if(closedSince === null) closedSince = now; elEye.innerText = Math.round(now - closedSince) + ' ms'; lastEyeOpen = false; badgeEye.className='status-badge status-amber'; }
+                      else { elEye.innerText = 'Open'; badgeEye.className='status-badge status-green'; if(!lastEyeOpen){ blinkTimestamps.push(Date.now()); const cutoff = Date.now() - 60000; blinkTimestamps = blinkTimestamps.filter(ts => ts>=cutoff); lastEyeOpen = true; closedSince = null; } }
+                      elBlink.innerText = blinkTimestamps.length + '/min';
+                      // update blink badge
+                      if(blinkTimestamps.length > 20) badgeBlink.className='status-badge status-amber'; else badgeBlink.className='status-badge status-green';
+                    } else { elEye.innerText = 'N/A'; badgeEye.className='status-badge status-amber'; }
+                  }catch(e){ console.warn('EAR compute error', e); }
+                } else {
+                  elHead.innerText = 'No face'; elEye.innerText = '--'; elBlink.innerText = '0/min';
+                }
+              } else {
+                // no face model available
+                elFace.innerText = 'Unknown'; elHead.innerText = 'Unknown'; elEye.innerText = 'N/A'; elBlink.innerText = 'N/A';
+              }
+            }catch(err){ console.warn('faceLoop error', err); }
+            setTimeout(faceLoop, 150); // ~6-7x/sec
+          }
+
+          // FPS loop using RAF
+          function fpsLoop(){
+            if(!running) return;
+            const t0 = performance.now();
+            const dt = t0 - lastFrameTs;
+            const fps = 1000.0 / Math.max(1, dt);
+            fpsSmoothed = fpsSmoothed ? (fpsSmoothed*0.85 + fps*0.15) : fps;
+            lastFrameTs = t0;
+            elFPS.innerText = Math.round(fpsSmoothed);
+            // badge
+            const badgeFPSEl = document.getElementById('badge-fps');
+            if(fpsSmoothed < 10){ badgeFPSEl.className='status-badge status-amber'; badgeFPSEl.innerText='Low'; }
+            else { badgeFPSEl.className='status-badge status-green'; badgeFPSEl.innerText='Stable'; }
+            requestAnimationFrame(fpsLoop);
+          }
+
+          // start loops
+          tmLoop(); faceLoop(); fpsLoop();
+
+        })();
+        </script>
+        """
+
+        model_html = model_html.replace('{tm_model_base}', tm_model_base)
+        components_html(model_html, height=700)
+    
+    st.divider()
+    
+    # Detailed analysis section
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        st.subheader("👁️ Eye Analysis")
+        st.markdown("""
+        <div class="stats-box">
+        <strong>Left Eye:</strong> Open, 95% confidence<br>
+        <strong>Right Eye:</strong> Open, 92% confidence<br>
+        <strong>Eye Aspect Ratio:</strong> 0.35 (Normal)<br>
+        <strong>Last Blink:</strong> 0.8 seconds ago
+        </div>
+        """, unsafe_allow_html=True)
         
-        st.divider()
+        # Eye blink history chart
+        st.caption("Blink History (Last 30 seconds)")
+        blink_data = np.random.randint(0, 2, 30)
+        st.bar_chart(blink_data, height=200)
+    
+    with col2:
+        st.subheader("🔄 Head Position")
+        st.markdown("""
+        <div class="stats-box">
+        <strong>Yaw (Left-Right):</strong> -2.3° (Slight left)<br>
+        <strong>Pitch (Up-Down):</strong> -1.1° (Slight down)<br>
+        <strong>Roll (Tilt):</strong> 0.5° (Neutral)<br>
+        <strong>Head Nods Detected:</strong> 0 (Last 30s)
+        </div>
+        """, unsafe_allow_html=True)
         
-        # Session summary
-        st.subheader("📈 Session Summary")
-        
-        session_col1, session_col2, session_col3, session_col4 = st.columns(4)
-        with session_col1:
-            st.metric("Session Duration", "2m 34s", "Active")
-        with session_col2:
-            st.metric("Avg Score", "28", "Alert")
-        with session_col3:
-            st.metric("Peak Score", "52", "Drowsy")
-        with session_col4:
-            st.metric("Alerts Triggered", "0", "None")
+        # Head movement visualization
+        st.caption("Head Position Stability")
+        movement_data = np.random.randn(30).cumsum()
+        st.line_chart(movement_data, height=200)
+    
+    st.divider()
+    
+    # Session summary
+    st.subheader("📈 Session Summary")
+    
+    session_col1, session_col2, session_col3, session_col4 = st.columns(4)
+    with session_col1:
+        st.metric("Session Duration", "2m 34s", "Active")
+    with session_col2:
+        st.metric("Avg Score", "28", "Alert")
+    with session_col3:
+        st.metric("Peak Score", "52", "Drowsy")
+    with session_col4:
+        st.metric("Alerts Triggered", "0", "None")
 
 else:
     # When camera is disabled - show info and setup guide
