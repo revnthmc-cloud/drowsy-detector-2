@@ -361,7 +361,7 @@ if camera_enabled:
           let lastFrameTs = performance.now();
           let fpsSmoothed = 0;
           let scoreSmoothed = null; // EMA smoothed drowsiness score (0-100)
-          let scoreAlpha = 0.18;    // smoothing factor (0-1), lower = smoother
+          let scoreAlpha = 0.15;    // smoothing factor (0-1), lower = smoother (tuned)
           let blinkTimestamps = [];
           let closedSince = null;
           let lastEyeOpen = true;
