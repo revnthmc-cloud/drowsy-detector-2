@@ -188,7 +188,7 @@ if camera_enabled:
                   <div class="top-right">
                     <!-- Simple semicircle gauge -->
                     <svg id="gauge" viewBox="0 0 200 100" width="180" height="100" xmlns="http://www.w3.org/2000/svg">
-                      <path d="M20 90 A80 80 0 0 1 180 90" stroke="rgba(255,255,255,0.06)" stroke-width="10" fill="none" stroke-linecap="round"/>
+                      <path id="gauge-bg" d="M20 90 A80 80 0 0 1 180 90" stroke="rgba(255,255,255,0.06)" stroke-width="10" fill="none" stroke-linecap="round"/>
                       <path id="gauge-arc" d="M20 90 A80 80 0 0 1 180 90" stroke="url(#ggrad)" stroke-width="10" fill="none" stroke-linecap="round"/>
                       <defs>
                         <linearGradient id="ggrad" x1="0" x2="1">
@@ -197,6 +197,9 @@ if camera_enabled:
                           <stop offset="100%" stop-color="#ff6b6b"/>
                         </linearGradient>
                       </defs>
+                      <!-- labels -->
+                      <text x="28" y="98" fill="rgba(255,255,255,0.75)" font-size="12" font-weight="700">0</text>
+                      <text x="172" y="98" fill="rgba(255,255,255,0.75)" font-size="12" font-weight="700">100</text>
                       <circle cx="100" cy="90" r="6" fill="#0b0f12" />
                       <line id="gauge-needle" x1="100" y1="90" x2="100" y2="30" stroke="#00ff99" stroke-width="6" stroke-linecap="round" transform="rotate(-90 100 90)" />
                     </svg>
@@ -283,6 +286,24 @@ if camera_enabled:
           const badgeBlink = document.getElementById('badge-blink');
           const badgeHead = document.getElementById('badge-head');
           const badgeFPS = document.getElementById('badge-fps');
+
+          // gauge elements and initialization
+          const gaugeArc = document.getElementById('gauge-arc');
+          const gaugeNeedle = document.getElementById('gauge-needle');
+          let gaugeArcLen = null;
+          try{
+            if(gaugeArc && typeof gaugeArc.getTotalLength === 'function'){
+              gaugeArcLen = gaugeArc.getTotalLength();
+              gaugeArc.style.strokeDasharray = gaugeArcLen;
+              // start with no fill (0%)
+              gaugeArc.style.strokeDashoffset = gaugeArcLen;
+              gaugeArc.style.transition = 'stroke-dashoffset 350ms cubic-bezier(.2,.9,.3,1)';
+            }
+            if(gaugeNeedle){
+              gaugeNeedle.style.transition = 'transform 350ms cubic-bezier(.2,.9,.3,1)';
+              gaugeNeedle.style.transformOrigin = '100px 90px';
+            }
+          }catch(e){ console.warn('gauge init error', e); }
 
           function setOverlay(msg){ if(overlay) overlay.innerText = msg; console.log('[TM]', msg); }
           function log(msg){ if(logEl) logEl.innerText = 'Status: ' + msg; console.log('[LOG]', msg); }
@@ -419,6 +440,10 @@ if camera_enabled:
                       // update gauge needle (rotate between -90 (0%) and +90 (100%)) using smoothed value
                       const needle = document.getElementById('gauge-needle');
                       if(needle){ const angle = -90 + (sm/100) * 180; needle.style.transform = 'rotate(' + angle + 'deg)'; }
+                      // update gauge arc fill using stroke-dashoffset (ensure gaugeArcLen initialized)
+                      try{
+                        if(gaugeArc && gaugeArcLen !== null){ gaugeArc.style.strokeDashoffset = gaugeArcLen * (1 - (sm/100)); }
+                      }catch(e){ /* ignore */ }
                     } else { elScore.innerText = String(score); }
                   }catch(e){ elScore.innerText = String(score); }
                   // update badge-score appearance
