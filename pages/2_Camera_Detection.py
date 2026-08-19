@@ -50,13 +50,15 @@ st.markdown("""
         color: #e6f4ea;
     }
     /* Metrics styling */
-    .metric-label { color: #d1e7dd; font-size:14px; margin-bottom:6px; }
-    .metric-value { color: #fff; font-size:36px; font-weight:700; margin-bottom:6px; }
-    .metric-block { margin-bottom:18px; }
+    .metric-label { color: #d1e7dd; font-size:12px; margin-bottom:4px; }
+    .metric-value { color: #fff; font-size:28px; font-weight:700; margin-bottom:4px; letter-spacing:0.5px; }
+    .metric-block { margin-bottom:12px; display:flex; flex-direction:column; }
+    .metric-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
     .status-badge { display:inline-block; padding:6px 10px; border-radius:999px; font-size:12px; font-weight:700; }
     .status-green { background:#14532d; color:#c7f9d6; }
     .status-amber { background:#78350f; color:#ffdcb3; }
     .status-red { background:#6b0f0f; color:#ffd6d6; }
+    #metrics { background: rgba(255,255,255,0.03); padding:10px; border-radius:10px; }
     </style>
 """, unsafe_allow_html=True)
 
@@ -343,7 +345,8 @@ if camera_enabled:
                   const nameLower = (''+cls).toLowerCase();
                   const isDrowsy = nameLower.includes('drows') || nameLower.includes('sleep') || nameLower.includes('closed') || nameLower.includes('yawn') || nameLower.includes('microsleep');
                   const score = isDrowsy ? Math.round(conf*100) : Math.round((1 - conf) * 10);
-                  elScore.innerText = ''+score;
+                  // show score as an integer percent for clarity
+                  try{ elScore.innerText = (typeof score === 'number') ? (Math.max(0, Math.min(100, Math.round(score))) + '%') : String(score); }catch(e){ elScore.innerText = String(score); }
                   // update badge-score appearance
                   if(isDrowsy && score >= 50){ badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT'; }
                   else if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
@@ -415,7 +418,7 @@ if camera_enabled:
                     if(ear !== null){
                       const closed = ear < 0.18;
                       const now = performance.now();
-                      if(closed){ if(closedSince === null) closedSince = now; elEye.innerText = Math.round(now - closedSince) + ' ms'; lastEyeOpen = false; badgeEye.className='status-badge status-amber'; }
+                      if(closed){ if(closedSince === null) closedSince = now; elEye.innerText = ((now - closedSince)/1000).toFixed(1) + 's (closed)'; lastEyeOpen = false; badgeEye.className='status-badge status-amber'; }
                       else { elEye.innerText = 'Open'; badgeEye.className='status-badge status-green'; if(!lastEyeOpen){ blinkTimestamps.push(Date.now()); const cutoff = Date.now() - 60000; blinkTimestamps = blinkTimestamps.filter(ts => ts>=cutoff); lastEyeOpen = true; closedSince = null; } }
                       elBlink.innerText = blinkTimestamps.length + '/min';
                       // update blink badge
@@ -441,7 +444,8 @@ if camera_enabled:
             const fps = 1000.0 / Math.max(1, dt);
             fpsSmoothed = fpsSmoothed ? (fpsSmoothed*0.85 + fps*0.15) : fps;
             lastFrameTs = t0;
-            elFPS.innerText = Math.round(fpsSmoothed);
+            // show FPS with one decimal for smoother readout
+            elFPS.innerText = (typeof fpsSmoothed === 'number') ? fpsSmoothed.toFixed(1) : Math.round(fpsSmoothed);
             // badge
             const badgeFPSEl = document.getElementById('badge-fps');
             if(fpsSmoothed < 10){ badgeFPSEl.className='status-badge status-amber'; badgeFPSEl.innerText='Low'; }
