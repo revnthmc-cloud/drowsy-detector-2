@@ -126,7 +126,7 @@ with st.sidebar:
                            help="Higher = more sensitive to small changes")
     
     st.subheader("Alert Threshold")
-    alert_threshold = st.slider("Drowsiness Alert Level", 30, 90, 60,
+    alert_threshold = st.slider("Drowsiness Alert Level", 30, 90, 45,
                                help="Score at which alert triggers (0-100)")
     
     st.divider()
@@ -167,6 +167,30 @@ if camera_enabled:
         # Full rewrite: robust loader and separated init states for TFJS, TM model, and face detector.
         model_html = """
         <div id="drivealert-container" style="font-family: Arial, sans-serif;">
+          <style>
+            #drowsiness-alert-overlay { display:none; position:fixed; inset:0; z-index:10000; align-items:center; justify-content:center; padding:24px; background:rgba(30,0,0,.68); animation:alert-fade-in .2s ease-out; }
+            #drowsiness-alert-panel { width:min(560px,100%); padding:28px; text-align:center; color:#fff; background:linear-gradient(145deg,rgba(75,0,0,.98),rgba(20,3,3,.98)); border:3px solid #ff3b3b; border-radius:16px; box-shadow:0 0 22px #ff2020,0 0 70px rgba(255,0,0,.65); animation:alert-glow 1s ease-in-out infinite alternate; }
+            #drowsiness-alert-icon { font-size:54px; line-height:1; animation:alert-pulse .8s ease-in-out infinite alternate; }
+            #drowsiness-alert-panel h2 { margin:14px 0 8px; color:#fff; font-size:32px; letter-spacing:1px; }
+            #drowsiness-alert-panel p { margin:8px 0; font-size:18px; }
+            #drowsiness-alert-score { color:#ff8b8b; font-weight:800; }
+            #drowsiness-audio-status { margin-top:16px; color:#ffd1d1; font-size:13px; }
+            #drowsiness-audio-button { display:none; margin-top:12px; padding:10px 16px; color:#fff; background:#c71919; border:1px solid #ff8585; border-radius:8px; cursor:pointer; font-weight:700; }
+            @keyframes alert-fade-in { from { opacity:0; } to { opacity:1; } }
+            @keyframes alert-glow { from { box-shadow:0 0 18px #ff2020,0 0 45px rgba(255,0,0,.45); } to { box-shadow:0 0 30px #ff5b5b,0 0 85px rgba(255,0,0,.8); } }
+            @keyframes alert-pulse { from { transform:scale(1); } to { transform:scale(1.12); } }
+          </style>
+          <div id="drowsiness-alert-overlay" role="alert" aria-live="assertive">
+            <div id="drowsiness-alert-panel">
+              <div id="drowsiness-alert-icon">🚨</div>
+              <h2>DROWSINESS ALERT</h2>
+              <p>Drowsiness detected.</p>
+              <p>Please stay alert and keep your eyes on the road.</p>
+              <p>Live score: <span id="drowsiness-alert-score">--</span></p>
+              <div id="drowsiness-audio-status"></div>
+              <button id="drowsiness-audio-button" type="button">Enable Alert Sound</button>
+            </div>
+          </div>
           <div style="display:flex; gap:16px; align-items:flex-start;">
             <div style="flex:2; min-width:320px;">
               <div id="tm-container" style="position:relative;">
@@ -286,6 +310,82 @@ if camera_enabled:
           const badgeBlink = document.getElementById('badge-blink');
           const badgeHead = document.getElementById('badge-head');
           const badgeFPS = document.getElementById('badge-fps');
+          const alertOverlay = document.getElementById('drowsiness-alert-overlay');
+          const alertScore = document.getElementById('drowsiness-alert-score');
+          const audioStatus = document.getElementById('drowsiness-audio-status');
+          const audioButton = document.getElementById('drowsiness-audio-button');
+          const alertThreshold = __ALERT_THRESHOLD__;
+          const alertStopThreshold = alertThreshold - 3;
+          const soundAlertEnabled = __SOUND_ALERT__;
+          const visualAlertEnabled = __VISUAL_ALERT__;
+          let alertActive = false;
+          let audioContext = null;
+          let beepTimer = null;
+          const activeOscillators = new Set();
+          let audioUnlocked = false;
+
+          function unlockAudio(){
+            try{
+              if(!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+              if(audioContext.state === 'suspended') audioContext.resume();
+              audioUnlocked = true;
+              if(audioStatus) audioStatus.innerText = '';
+              if(audioButton) audioButton.style.display = 'none';
+              return true;
+            }catch(err){
+              audioUnlocked = false;
+              if(audioStatus) audioStatus.innerText = 'Audio alert unavailable. Interact with the page to enable sound.';
+              if(audioButton) audioButton.style.display = 'inline-block';
+              return false;
+            }
+          }
+
+          function beep(){
+            if(!soundAlertEnabled || !audioUnlocked || !audioContext || audioContext.state !== 'running') return;
+            const oscillator = audioContext.createOscillator();
+            const gain = audioContext.createGain();
+            oscillator.type = 'square';
+            oscillator.frequency.setValueAtTime(880, audioContext.currentTime);
+            gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.65, audioContext.currentTime + 0.015);
+            gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.24);
+            oscillator.connect(gain); gain.connect(audioContext.destination);
+            activeOscillators.add(oscillator);
+            oscillator.onended = ()=>{ activeOscillators.delete(oscillator); oscillator.disconnect(); gain.disconnect(); };
+            oscillator.start(); oscillator.stop(audioContext.currentTime + 0.25);
+          }
+
+          function stopAlertSound(){
+            if(beepTimer !== null){ clearInterval(beepTimer); beepTimer = null; }
+            activeOscillators.forEach((oscillator)=>{ try{ oscillator.stop(); }catch(e){} });
+            activeOscillators.clear();
+          }
+
+          function startAlertSound(){
+            if(!soundAlertEnabled || beepTimer !== null) return;
+            if(!audioUnlocked && !unlockAudio()) return;
+            beep();
+            beepTimer = setInterval(beep, 650);
+          }
+
+          function setAlertState(score){
+            if(typeof score !== 'number' || isNaN(score)) return;
+            if(!alertActive && score >= alertThreshold) alertActive = true;
+            else if(alertActive && score <= alertStopThreshold) alertActive = false;
+            if(alertScore) alertScore.innerText = score + '%';
+            if(alertOverlay) alertOverlay.style.display = (visualAlertEnabled && alertActive) ? 'flex' : 'none';
+            if(alertActive){
+              badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT';
+              startAlertSound();
+              if(soundAlertEnabled && !audioUnlocked && audioButton){
+                audioButton.style.display = 'inline-block';
+                audioStatus.innerText = 'Audio alert unavailable. Click Enable Alert Sound to allow the warning beep.';
+              }
+            }else stopAlertSound();
+          }
+
+          if(audioButton) audioButton.addEventListener('click', ()=>{ unlockAudio(); if(alertActive) startAlertSound(); });
+          document.addEventListener('pointerdown', unlockAudio, { once:true });
 
           // gauge elements and initialization
           const gaugeArc = document.getElementById('gauge-arc');
@@ -446,10 +546,12 @@ if camera_enabled:
                       }catch(e){ /* ignore */ }
                     } else { elScore.innerText = String(score); }
                   }catch(e){ elScore.innerText = String(score); }
-                  // update badge-score appearance
-                  if(isDrowsy && score >= 50){ badgeScore.className = 'status-badge status-red'; badgeScore.innerText = 'ALERT'; }
-                  else if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
-                  else { badgeScore.className = 'status-badge status-green'; badgeScore.innerText = 'Normal'; }
+                  // Keep the gauge, displayed score, and alert state on the same value.
+                  setAlertState(display);
+                  if(!alertActive){
+                    if(isDrowsy){ badgeScore.className = 'status-badge status-amber'; badgeScore.innerText = 'Watch'; }
+                    else { badgeScore.className = 'status-badge status-green'; badgeScore.innerText = 'Normal'; }
+                  }
                 }
               }catch(err){ console.warn('TM predict error', err); setOverlay('TM predict error: ' + String(err)); }
             }
@@ -560,6 +662,9 @@ if camera_enabled:
         """
 
         model_html = model_html.replace('{tm_model_base}', tm_model_base)
+        model_html = model_html.replace('__ALERT_THRESHOLD__', str(alert_threshold))
+        model_html = model_html.replace('__SOUND_ALERT__', str(sound_alert).lower())
+        model_html = model_html.replace('__VISUAL_ALERT__', str(visual_alert).lower())
         components_html(model_html, height=700)
     
     st.divider()
